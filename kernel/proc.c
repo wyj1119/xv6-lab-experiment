@@ -127,6 +127,7 @@ found:
   p->context.ra = (uint64)forkret;
   p->context.sp = p->kstack + PGSIZE;
 
+  p->mask_code_trace = 0;//set 0 at create new proc
   return p;
 }
 
@@ -296,6 +297,8 @@ fork(void)
   np->state = RUNNABLE;
 
   release(&np->lock);
+
+  np->mask_code_trace = p->mask_code_trace;// inherit parent mask code 
 
   return pid;
 }

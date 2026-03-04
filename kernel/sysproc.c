@@ -95,3 +95,15 @@ sys_uptime(void)
   release(&tickslock);
   return xticks;
 }
+
+uint64 
+sys_trace(void){
+  int mask;
+  if(argint(0, &mask)<0){//get reg a0
+    return -1;
+  }
+  myproc()->mask_code_trace = mask;
+
+  return 0;
+}
+
