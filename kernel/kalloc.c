@@ -80,3 +80,18 @@ kalloc(void)
     memset((char*)r, 5, PGSIZE); // fill with junk
   return (void*)r;
 }
+
+//get freebytes
+void get_freebytes(uint64* num){
+  *num = 0;
+  struct run *p = kmem.freelist;
+
+  acquire(&kmem.lock);
+  while(p){
+    *num += PGSIZE;
+    p = p->next;
+  }
+  release(&kmem.lock);
+}
+
+

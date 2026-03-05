@@ -696,3 +696,14 @@ procdump(void)
     printf("\n");
   }
 }
+
+
+//get proc num
+void get_procnum(uint64 *num){
+  *num = 0;
+  struct proc *p;
+  for(p = proc; p < &proc[NPROC]; p++){
+    if(p->state != UNUSED)
+      (*num)++;
+  }
+}
