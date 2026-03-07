@@ -42,7 +42,7 @@ procinit(void)
       // kvmmap(va, (uint64)pa, PGSIZE, PTE_R | PTE_W);
       // p->kstack = va;
   }
-  // kvminithart(kernel_pagetable);
+  kvminithart(kernel_pagetable);
 }
 
 // Must be called with interrupts disabled,
@@ -122,12 +122,6 @@ found:
     return 0;
   }
 
-  // Set up new context to start executing at forkret,
-  // which returns to user space.
-  memset(&p->context, 0, sizeof(p->context));
-  p->context.ra = (uint64)forkret;
-  p->context.sp = p->kstack + PGSIZE;
-
   // init kernel page table of proc
   kvminit(&p->kpagetable);
   
@@ -137,9 +131,15 @@ found:
   char *pa = kalloc();
   if(pa == 0)
     panic("kalloc");
-  uint64 va = KSTACK((int) (p - proc));
+  uint64 va = KSTACK((int) (0));
   kvmmap(p->kpagetable, va, (uint64)pa, PGSIZE, PTE_R | PTE_W);
   p->kstack = va;
+
+  // Set up new context to start executing at forkret,
+  // which returns to user space.
+  memset(&p->context, 0, sizeof(p->context));
+  p->context.ra = (uint64)forkret;
+  p->context.sp = p->kstack + PGSIZE;
 
   return p;
 }
@@ -155,8 +155,6 @@ freeproc(struct proc *p)
   p->trapframe = 0;
   if(p->pagetable)
     proc_freepagetable(p->pagetable, p->sz);
-  if(p->kpagetable)
-    freekernelpage(p);
   p->pagetable = 0;
   p->sz = 0;
   p->pid = 0;
@@ -165,6 +163,13 @@ freeproc(struct proc *p)
   p->chan = 0;
   p->killed = 0;
   p->xstate = 0;
+
+  void *kstack_pa = (void *)kvmpa(p->kpagetable, p->kstack);
+  kfree(kstack_pa);
+  p->kstack = 0;
+  
+  freekernelpage(p->kpagetable);
+  p->kpagetable = 0;
   p->state = UNUSED;
 }
 
@@ -213,9 +218,16 @@ proc_freepagetable(pagetable_t pagetable, uint64 sz)
 
 // Free proc kernel page table
 void 
-freekernelpage(struct proc *p){
-  uvmunmap(p->kpagetable, p->kstack, 1, 1);
-  kfree((void*)p->kpagetable);
+freekernelpage(pagetable_t kpagetable){
+  for(int i=0; i<512; i++){
+    pte_t pte = kpagetable[i];
+    uint64 child = PTE2PA(pte);
+    if((pte & PTE_V) && (pte & (PTE_R | PTE_W | PTE_X)) == 0){
+      freekernelpage((pagetable_t)child);
+      kpagetable[i] = 0;
+    }
+  }
+  kfree((void *)kpagetable);
 }
 
 // a user program that calls exec("/init")
@@ -238,7 +250,6 @@ userinit(void)
 
   p = allocproc();
   initproc = p;
-  
   // allocate one user page and copy init's instructions
   // and data into it.
   uvminit(p->pagetable, initcode, sizeof(initcode));
@@ -494,11 +505,14 @@ scheduler(void)
         // Switch to chosen process.  It is the process's job
         // to release its lock and then reacquire it
         // before jumping back to us.
-        kvminithart(p->kpagetable);// Switch the kernel page table
         p->state = RUNNING;
         c->proc = p;
+
+        kvminithart(p->kpagetable);// Switch the kernel page table
+
         swtch(&c->context, &p->context);
 
+        kvminithart(kernel_pagetable);// Switch the kernel page table
         // Process is done running for now.
         // It should have changed its p->state before coming back.
         c->proc = 0;
@@ -508,9 +522,8 @@ scheduler(void)
       release(&p->lock);
     }
 
-    // no proc runnable
-    if(found == 0)
-      kvminithart(kernel_pagetable);// Switch the kernel page table
+
+      
 
 #if !defined (LAB_FS)
     if(found == 0) {
