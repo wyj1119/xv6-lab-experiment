@@ -21,6 +21,7 @@ static void freeproc(struct proc *p);
 
 extern char trampoline[]; // trampoline.S
 
+extern pagetable_t kernel_pagetable;// vm.c
 // initialize the proc table at boot time.
 void
 procinit(void)
@@ -31,17 +32,17 @@ procinit(void)
   for(p = proc; p < &proc[NPROC]; p++) {
       initlock(&p->lock, "proc");
 
-      // Allocate a page for the process's kernel stack.
-      // Map it high in memory, followed by an invalid
-      // guard page.
-      char *pa = kalloc();
-      if(pa == 0)
-        panic("kalloc");
-      uint64 va = KSTACK((int) (p - proc));
-      kvmmap(va, (uint64)pa, PGSIZE, PTE_R | PTE_W);
-      p->kstack = va;
+      // // Allocate a page for the process's kernel stack.
+      // // Map it high in memory, followed by an invalid
+      // // guard page.
+      // char *pa = kalloc();
+      // if(pa == 0)
+      //   panic("kalloc");
+      // uint64 va = KSTACK((int) (p - proc));
+      // kvmmap(va, (uint64)pa, PGSIZE, PTE_R | PTE_W);
+      // p->kstack = va;
   }
-  kvminithart();
+  // kvminithart(kernel_pagetable);
 }
 
 // Must be called with interrupts disabled,
@@ -127,6 +128,19 @@ found:
   p->context.ra = (uint64)forkret;
   p->context.sp = p->kstack + PGSIZE;
 
+  // init kernel page table of proc
+  kvminit(p->kpagetable);
+  
+  // Allocate a page for the process's kernel stack.
+  // Map it high in memory, followed by an invalid
+  // guard page.
+  char *pa = kalloc();
+  if(pa == 0)
+    panic("kalloc");
+  uint64 va = KSTACK((int) (p - proc));
+  kvmmap(p->kpagetable, va, (uint64)pa, PGSIZE, PTE_R | PTE_W);
+  p->kstack = va;
+
   return p;
 }
 
@@ -141,6 +155,8 @@ freeproc(struct proc *p)
   p->trapframe = 0;
   if(p->pagetable)
     proc_freepagetable(p->pagetable, p->sz);
+  if(p->kpagetable)
+    freekernelpage(p);
   p->pagetable = 0;
   p->sz = 0;
   p->pid = 0;
@@ -193,6 +209,13 @@ proc_freepagetable(pagetable_t pagetable, uint64 sz)
   uvmunmap(pagetable, TRAMPOLINE, 1, 0);
   uvmunmap(pagetable, TRAPFRAME, 1, 0);
   uvmfree(pagetable, sz);
+}
+
+// Free proc kernel page table
+void 
+freekernelpage(struct proc *p){
+  uvmunmap(p->kpagetable, p->kstack, 1, 1);
+  kfree((void*)p->kpagetable);
 }
 
 // a user program that calls exec("/init")
@@ -458,7 +481,7 @@ scheduler(void)
 {
   struct proc *p;
   struct cpu *c = mycpu();
-  
+
   c->proc = 0;
   for(;;){
     // Avoid deadlock by ensuring that devices can interrupt.
@@ -471,6 +494,7 @@ scheduler(void)
         // Switch to chosen process.  It is the process's job
         // to release its lock and then reacquire it
         // before jumping back to us.
+        kvminithart(p->kpagetable);// Switch the kernel page table
         p->state = RUNNING;
         c->proc = p;
         swtch(&c->context, &p->context);
@@ -483,6 +507,11 @@ scheduler(void)
       }
       release(&p->lock);
     }
+
+    // no proc runnable
+    if(found == 0)
+      kvminithart(kernel_pagetable);// Switch the kernel page table
+
 #if !defined (LAB_FS)
     if(found == 0) {
       intr_on();
