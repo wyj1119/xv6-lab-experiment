@@ -21,7 +21,7 @@ main()
     printf("xv6 kernel is booting\n");
     printf("\n");
     kinit();         // physical page allocator
-    kvminit(kernel_pagetable);       // create kernel page table
+    kvminit(&kernel_pagetable);       // create kernel page table
     kvminithart(kernel_pagetable);   // turn on paging
     procinit();      // process table
     trapinit();      // trap vectors

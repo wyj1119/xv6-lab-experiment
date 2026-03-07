@@ -129,7 +129,7 @@ found:
   p->context.sp = p->kstack + PGSIZE;
 
   // init kernel page table of proc
-  kvminit(p->kpagetable);
+  kvminit(&p->kpagetable);
   
   // Allocate a page for the process's kernel stack.
   // Map it high in memory, followed by an invalid
