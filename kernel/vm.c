@@ -156,8 +156,12 @@ mappages(pagetable_t pagetable, uint64 va, uint64 size, uint64 pa, int perm)
   for(;;){
     if((pte = walk(pagetable, a, 1)) == 0)
       return -1;
-    if(*pte & PTE_V)
+    if(*pte & PTE_V){
+      // print_procmsg();
+      // printf("pte: %p, virtual addr:%p\n",*pte, a);
       panic("remap");
+    }
+      
     *pte = PA2PTE(pa) | perm | PTE_V;
     if(a == last)
       break;
@@ -269,6 +273,21 @@ uvmdealloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz)
   return newsz;
 }
 
+
+// only dealloc pagetable, keep physical mem 
+uint64 
+kvmdealloc_pgtb(pagetable_t pagetable, uint64 oldsz, uint64 newsz){
+  if(newsz >= oldsz){
+    return oldsz;
+  }
+
+  if(PGROUNDUP(newsz) < PGROUNDUP(oldsz)){
+    int npages = (PGROUNDUP(oldsz) - PGROUNDUP(newsz)) / PGSIZE;
+    uvmunmap(pagetable, PGROUNDUP(newsz), npages, 0);
+  }
+  return newsz;
+}
+
 // Recursively free page-table pages.
 // All leaf mappings must already have been removed.
 void
@@ -333,6 +352,34 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
  err:
   uvmunmap(new, 0, i / PGSIZE, 1);
   return -1;
+}
+
+// copy user page table to kernel page table start at offset
+// only copy the page table and map to parent's physical memory
+// offset use the same unit as sz
+// offset need not be page aligned
+int
+kvmcopy_offset(pagetable_t old, pagetable_t new, uint64 sz, uint64 offset)
+{
+  pte_t *pte;
+  uint64 pa, i;
+  uint flags;
+
+  // copy from PGROUNDDOWN(offset)
+  offset = PGROUNDUP(offset);
+
+  for(i = offset; i < offset+sz; i += PGSIZE){
+    if((pte = walk(old, i, 0)) == 0)
+      panic("kvmcopy_offset: pte should exist");
+    if((*pte & PTE_V) == 0)
+      panic("kvmcopy_offset: page not present");
+    pa = PTE2PA(*pte);
+    flags = PTE_FLAGS(*pte) & ~PTE_U;
+    if(mappages(new, i, PGSIZE, (uint64)pa, flags) != 0){
+      return -1;
+    }
+  }
+  return 0;
 }
 
 // mark a PTE invalid for user access.
@@ -449,11 +496,14 @@ vmprint_r(pagetable_t pagetable, int layer_cnt)
   for(int i=0; i<512; i++){
     pte_t pte = pagetable[i];
     if(pte & PTE_V){
-      printf("..");
-      for(int j=1; j<layer_cnt; j++)
-        printf(" ..");
+      if(layer_cnt != 3){
+        printf("..");
+        for(int j=1; j<layer_cnt; j++)
+          printf(" ..");
 
-      printf("%d: pte %p pa %p\n", i, pte, PTE2PA(pte));
+        printf("%d: pte %p pa %p\n", i, pte, PTE2PA(pte));
+      }
+      
       if((pte & (PTE_R|PTE_W|PTE_X)) == 0){
         // this PTE points to a lower-level page table.  
         uint64 child = PTE2PA(pte);

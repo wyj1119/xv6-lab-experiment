@@ -255,6 +255,10 @@ userinit(void)
   uvminit(p->pagetable, initcode, sizeof(initcode));
   p->sz = PGSIZE;
 
+  // copy to kernel page table
+  // vmprint(p->kpagetable);
+  kvmcopy_offset(p->pagetable, p->kpagetable, p->sz, 0);
+
   // prepare for the very first "return" from kernel to user.
   p->trapframe->epc = 0;      // user program counter
   p->trapframe->sp = PGSIZE;  // user stack pointer
@@ -280,8 +284,14 @@ growproc(int n)
     if((sz = uvmalloc(p->pagetable, sz, sz + n)) == 0) {
       return -1;
     }
+    if(kvmcopy_offset(p->pagetable, p->kpagetable, n, sz-n) != 0){
+      uvmdealloc(p->pagetable, sz, sz-n);
+      return -1;
+    }
   } else if(n < 0){
-    sz = uvmdealloc(p->pagetable, sz, sz + n);
+    uvmdealloc(p->pagetable, sz, sz + n);
+    sz = kvmdealloc_pgtb(p->kpagetable, sz, sz+n);
+
   }
   p->sz = sz;
   return 0;
@@ -302,7 +312,10 @@ fork(void)
   }
 
   // Copy user memory from parent to child.
-  if(uvmcopy(p->pagetable, np->pagetable, p->sz) < 0){
+  // Copy kernel page table to child.
+  if(uvmcopy(p->pagetable, np->pagetable, p->sz) < 0 || 
+     kvmcopy_offset(np->pagetable, np->kpagetable, p->sz, 0) != 0)
+  {
     freeproc(np);
     release(&np->lock);
     return -1;
@@ -704,7 +717,7 @@ either_copyin(void *dst, int user_src, uint64 src, uint64 len)
 {
   struct proc *p = myproc();
   if(user_src){
-    return copyin(p->pagetable, dst, src, len);
+    return copyin_new(p->pagetable, dst, src, len);
   } else {
     memmove(dst, (char*)src, len);
     return 0;
@@ -738,4 +751,11 @@ procdump(void)
     printf("%d %s %s", p->pid, state, p->name);
     printf("\n");
   }
+}
+
+// print msg
+void 
+print_procmsg(void){
+  struct proc *p = myproc();
+  printf("proc_name: %s, pid: %d, proc_size: %d\n", p->name, p->pid, p->sz);
 }
