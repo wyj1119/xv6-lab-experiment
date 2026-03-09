@@ -159,7 +159,8 @@ void            uartputc_sync(int);
 int             uartgetc(void);
 
 // vm.c
-void            kvminit(pagetable_t*);
+void            kvminit(void);
+pagetable_t     kvminit_nCLINT(void);
 void            kvminithart(pagetable_t);
 uint64          kvmpa(pagetable_t, uint64);
 void            kvmmap(pagetable_t, uint64, uint64, uint64, int);

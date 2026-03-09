@@ -123,7 +123,7 @@ found:
   }
 
   // init kernel page table of proc
-  kvminit(&p->kpagetable);
+  p->kpagetable = kvminit_nCLINT();
   
   // Allocate a page for the process's kernel stack.
   // Map it high in memory, followed by an invalid
@@ -256,7 +256,6 @@ userinit(void)
   p->sz = PGSIZE;
 
   // copy to kernel page table
-  // vmprint(p->kpagetable);
   kvmcopy_offset(p->pagetable, p->kpagetable, p->sz, 0);
 
   // prepare for the very first "return" from kernel to user.
@@ -281,14 +280,18 @@ growproc(int n)
 
   sz = p->sz;
   if(n > 0){
-    if((sz = uvmalloc(p->pagetable, sz, sz + n)) == 0) {
+    uint64 newsz;
+    if((newsz = uvmalloc(p->pagetable, sz, sz + n)) == 0) {
       return -1;
     }
-    if(kvmcopy_offset(p->pagetable, p->kpagetable, n, sz-n) != 0){
-      uvmdealloc(p->pagetable, sz, sz-n);
+
+    if(kvmcopy_offset(p->pagetable, p->kpagetable, n, sz) != 0){
+      uvmdealloc(p->pagetable, newsz, sz);
       return -1;
     }
-  } else if(n < 0){
+    sz = newsz;
+  }
+  else if(n < 0){
     uvmdealloc(p->pagetable, sz, sz + n);
     sz = kvmdealloc_pgtb(p->kpagetable, sz, sz+n);
 
@@ -717,7 +720,7 @@ either_copyin(void *dst, int user_src, uint64 src, uint64 len)
 {
   struct proc *p = myproc();
   if(user_src){
-    return copyin_new(p->pagetable, dst, src, len);
+    return copyin(p->pagetable, dst, src, len);
   } else {
     memmove(dst, (char*)src, len);
     return 0;

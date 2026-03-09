@@ -19,33 +19,62 @@ extern char trampoline[]; // trampoline.S
  * create a direct-map page table for the kernel.
  */
 void
-kvminit(pagetable_t *kpagetable)
+kvminit(void)
 {
-  *kpagetable = (pagetable_t) kalloc();
-  memset(*kpagetable, 0, PGSIZE);
+  kernel_pagetable = (pagetable_t) kalloc();
+  memset(kernel_pagetable, 0, PGSIZE);
 
   // uart registers
-  kvmmap(*kpagetable, UART0, UART0, PGSIZE, PTE_R | PTE_W);
+  kvmmap(kernel_pagetable, UART0, UART0, PGSIZE, PTE_R | PTE_W);
 
   // virtio mmio disk interface
-  kvmmap(*kpagetable, VIRTIO0, VIRTIO0, PGSIZE, PTE_R | PTE_W);
+  kvmmap(kernel_pagetable, VIRTIO0, VIRTIO0, PGSIZE, PTE_R | PTE_W);
 
   // CLINT
-  kvmmap(*kpagetable, CLINT, CLINT, 0x10000, PTE_R | PTE_W);
+  kvmmap(kernel_pagetable, CLINT, CLINT, 0x10000, PTE_R | PTE_W);
 
   // PLIC
-  kvmmap(*kpagetable, PLIC, PLIC, 0x400000, PTE_R | PTE_W);
+  kvmmap(kernel_pagetable, PLIC, PLIC, 0x400000, PTE_R | PTE_W);
 
   // map kernel text executable and read-only.
-  kvmmap(*kpagetable, KERNBASE, KERNBASE, (uint64)etext-KERNBASE, PTE_R | PTE_X);
+  kvmmap(kernel_pagetable, KERNBASE, KERNBASE, (uint64)etext-KERNBASE, PTE_R | PTE_X);
 
   // map kernel data and the physical RAM we'll make use of.
-  kvmmap(*kpagetable, (uint64)etext, (uint64)etext, PHYSTOP-(uint64)etext, PTE_R | PTE_W);
+  kvmmap(kernel_pagetable, (uint64)etext, (uint64)etext, PHYSTOP-(uint64)etext, PTE_R | PTE_W);
 
   // map the trampoline for trap entry/exit to
   // the highest virtual address in the kernel.
-  kvmmap(*kpagetable, TRAMPOLINE, (uint64)trampoline, PGSIZE, PTE_R | PTE_X);
+  kvmmap(kernel_pagetable, TRAMPOLINE, (uint64)trampoline, PGSIZE, PTE_R | PTE_X);
 }
+
+pagetable_t
+kvminit_nCLINT(void)
+{
+  pagetable_t kpagetable = (pagetable_t) kalloc();
+  memset(kpagetable, 0, PGSIZE);
+
+  // uart registers
+  kvmmap(kpagetable, UART0, UART0, PGSIZE, PTE_R | PTE_W);
+
+  // virtio mmio disk interface
+  kvmmap(kpagetable, VIRTIO0, VIRTIO0, PGSIZE, PTE_R | PTE_W);
+
+  // PLIC
+  kvmmap(kpagetable, PLIC, PLIC, 0x400000, PTE_R | PTE_W);
+
+  // map kernel text executable and read-only.
+  kvmmap(kpagetable, KERNBASE, KERNBASE, (uint64)etext-KERNBASE, PTE_R | PTE_X);
+
+  // map kernel data and the physical RAM we'll make use of.
+  kvmmap(kpagetable, (uint64)etext, (uint64)etext, PHYSTOP-(uint64)etext, PTE_R | PTE_W);
+
+  // map the trampoline for trap entry/exit to
+  // the highest virtual address in the kernel.
+  kvmmap(kpagetable, TRAMPOLINE, (uint64)trampoline, PGSIZE, PTE_R | PTE_X);
+  
+  return kpagetable;
+}
+
 
 // Switch h/w page table register to the kernel's page table,
 // and enable paging.
@@ -364,11 +393,10 @@ kvmcopy_offset(pagetable_t old, pagetable_t new, uint64 sz, uint64 offset)
   pte_t *pte;
   uint64 pa, i;
   uint flags;
-
-  // copy from PGROUNDDOWN(offset)
-  offset = PGROUNDUP(offset);
-
-  for(i = offset; i < offset+sz; i += PGSIZE){
+// the core problem is "offset = PGROUNDUP(offset);" change the value of offset at the begining
+// caused "i < offset+sz;" become "i < PGROUNDUP(offset)+sz;" , wrong virtual addr
+// https://cs4-challenge-lab-notes.readthedocs.io/zh-cn/latest/mit_6s081/lab3-pgtbl.html
+  for(i = PGROUNDUP(offset); i < offset+sz; i += PGSIZE){
     if((pte = walk(old, i, 0)) == 0)
       panic("kvmcopy_offset: pte should exist");
     if((*pte & PTE_V) == 0)
@@ -376,10 +404,14 @@ kvmcopy_offset(pagetable_t old, pagetable_t new, uint64 sz, uint64 offset)
     pa = PTE2PA(*pte);
     flags = PTE_FLAGS(*pte) & ~PTE_U;
     if(mappages(new, i, PGSIZE, (uint64)pa, flags) != 0){
-      return -1;
+      goto err;
     }
   }
   return 0;
+  
+  err:
+    uvmunmap(new, PGROUNDUP(offset), (i - PGROUNDUP(offset)) / PGSIZE, 0);
+    return -1;
 }
 
 // mark a PTE invalid for user access.
@@ -426,23 +458,7 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
 int
 copyin(pagetable_t pagetable, char *dst, uint64 srcva, uint64 len)
 {
-  uint64 n, va0, pa0;
-
-  while(len > 0){
-    va0 = PGROUNDDOWN(srcva);
-    pa0 = walkaddr(pagetable, va0);
-    if(pa0 == 0)
-      return -1;
-    n = PGSIZE - (srcva - va0);
-    if(n > len)
-      n = len;
-    memmove(dst, (void *)(pa0 + (srcva - va0)), n);
-
-    len -= n;
-    dst += n;
-    srcva = va0 + PGSIZE;
-  }
-  return 0;
+  return copyin_new(pagetable, dst, srcva, len);
 }
 
 // Copy a null-terminated string from user to kernel.
@@ -452,40 +468,7 @@ copyin(pagetable_t pagetable, char *dst, uint64 srcva, uint64 len)
 int
 copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
 {
-  uint64 n, va0, pa0;
-  int got_null = 0;
-
-  while(got_null == 0 && max > 0){
-    va0 = PGROUNDDOWN(srcva);
-    pa0 = walkaddr(pagetable, va0);
-    if(pa0 == 0)
-      return -1;
-    n = PGSIZE - (srcva - va0);
-    if(n > max)
-      n = max;
-
-    char *p = (char *) (pa0 + (srcva - va0));
-    while(n > 0){
-      if(*p == '\0'){
-        *dst = '\0';
-        got_null = 1;
-        break;
-      } else {
-        *dst = *p;
-      }
-      --n;
-      --max;
-      p++;
-      dst++;
-    }
-
-    srcva = va0 + PGSIZE;
-  }
-  if(got_null){
-    return 0;
-  } else {
-    return -1;
-  }
+  return copyinstr_new(pagetable, dst, srcva, max);
 }
 
 // Recursively visit page table
@@ -496,13 +479,12 @@ vmprint_r(pagetable_t pagetable, int layer_cnt)
   for(int i=0; i<512; i++){
     pte_t pte = pagetable[i];
     if(pte & PTE_V){
-      if(layer_cnt != 3){
-        printf("..");
-        for(int j=1; j<layer_cnt; j++)
-          printf(" ..");
 
-        printf("%d: pte %p pa %p\n", i, pte, PTE2PA(pte));
-      }
+      printf("..");
+      for(int j=1; j<layer_cnt; j++)
+        printf(" ..");
+
+      printf("%d: pte %p pa %p\n", i, pte, PTE2PA(pte));
       
       if((pte & (PTE_R|PTE_W|PTE_X)) == 0){
         // this PTE points to a lower-level page table.  

@@ -47,6 +47,11 @@ sys_sbrk(void)
   if(argint(0, &n) < 0)
     return -1;
   addr = myproc()->sz;
+
+  // too much increse or decrese
+  if((addr + n) > PLIC || (addr + n) < 0)
+    return -1;
+
   if(growproc(n) < 0)
     return -1;
   return addr;
