@@ -121,6 +121,7 @@ panic(char *s)
   printf("panic: ");
   printf(s);
   printf("\n");
+  backtrace();
   panicked = 1; // freeze uart output from other CPUs
   for(;;)
     ;
@@ -131,4 +132,19 @@ printfinit(void)
 {
   initlock(&pr.lock, "pr");
   pr.locking = 1;
+}
+
+void backtrace(void){
+
+  
+  uint64 fp = r_fp();
+  printf("backtrace\n");
+
+  // xv6 alloc a page for each stack frame
+  while(PGROUNDUP(fp) != PGROUNDDOWN(fp)){
+    uint64 pstack_rtn = *(uint64 *)(fp - 8);
+    printf("%p\n", pstack_rtn);
+    fp = *(uint64 *)(fp - 16);
+  }
+  
 }
