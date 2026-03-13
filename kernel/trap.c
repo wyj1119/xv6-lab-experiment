@@ -65,6 +65,20 @@ usertrap(void)
     intr_on();
 
     syscall();
+  } else if(r_scause() == 13 || r_scause() == 15){
+    uint64 va = r_stval();
+    uint64 sp = p->trapframe->sp;
+ 
+    // virtual addr overflow or visit user guard page
+    if(va >= p->sz || va < PGROUNDDOWN(sp)){
+      p->killed = 1;
+    }
+    else{
+      va = PGROUNDDOWN(va);
+      if(lazy_alloc(p->pagetable, va) == 0){
+        p->killed = 1;
+      }
+    }
   } else if((which_dev = devintr()) != 0){
     // ok
   } else {

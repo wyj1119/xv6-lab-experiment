@@ -5,6 +5,8 @@
 #include "riscv.h"
 #include "defs.h"
 #include "fs.h"
+#include "spinlock.h"
+#include "proc.h"
 
 /*
  * the kernel's page table.
@@ -156,8 +158,10 @@ mappages(pagetable_t pagetable, uint64 va, uint64 size, uint64 pa, int perm)
   for(;;){
     if((pte = walk(pagetable, a, 1)) == 0)
       return -1;
-    if(*pte & PTE_V)
+    if(*pte & PTE_V){
+      printf("remap va: %p\n",a);
       panic("remap");
+    }
     *pte = PA2PTE(pa) | perm | PTE_V;
     if(a == last)
       break;
@@ -182,11 +186,11 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
   for(a = va; a < va + npages*PGSIZE; a += PGSIZE){
     if((pte = walk(pagetable, a, 0)) == 0)
       panic("uvmunmap: walk");
-    if((*pte & PTE_V) == 0)
-      panic("uvmunmap: not mapped");
+    // if((*pte & PTE_V) == 0)
+    //   panic("uvmunmap: not mapped");
     if(PTE_FLAGS(*pte) == PTE_V)
       panic("uvmunmap: not a leaf");
-    if(do_free){
+    if(do_free && (*pte & PTE_V) == 1){
       uint64 pa = PTE2PA(*pte);
       kfree((void*)pa);
     }
@@ -251,6 +255,50 @@ uvmalloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz)
   return newsz;
 }
 
+// Allocate PTEs to grow process from oldsz to
+// newsz, which need not be page aligned.  Returns new size or 0 on error.
+uint64
+alloc_pte(pagetable_t pagetable, uint64 oldsz, uint64 newsz)
+{
+  uint64 a;
+
+  if(newsz < oldsz)
+    return oldsz;
+
+  oldsz = PGROUNDUP(oldsz);
+
+  for(a = oldsz; a < newsz; a += PGSIZE){
+    pte_t *pte;
+    if((pte = walk(pagetable, a, 1)) == 0){
+      uvmdealloc(pagetable, a, oldsz);
+      return 0;
+    }
+    if(*pte & PTE_V)
+      panic("alloc_pte: remap");
+    *pte = 0;
+  }
+  return newsz;
+}
+
+// va need to be page aligned
+uint64
+lazy_alloc(pagetable_t pagetable, uint64 va){
+  char *mem;
+  mem = kalloc();
+
+  if(mem == 0)
+    return 0;
+
+  memset(mem, 0, PGSIZE);
+  if(mappages(pagetable, va, PGSIZE, (uint64)mem, PTE_W|PTE_X|PTE_R|PTE_U) != 0){
+    kfree(mem);
+    uvmunmap(pagetable, va, 1, 1);
+    return 0;
+  }
+
+  return va+PGSIZE;
+}
+
 // Deallocate user pages to bring the process size from oldsz to
 // newsz.  oldsz and newsz need not be page-aligned, nor does newsz
 // need to be less than oldsz.  oldsz can be larger than the actual
@@ -283,7 +331,7 @@ freewalk(pagetable_t pagetable)
       freewalk((pagetable_t)child);
       pagetable[i] = 0;
     } else if(pte & PTE_V){
-      panic("freewalk: leaf");
+      // panic("freewalk: leaf");
     }
   }
   kfree((void*)pagetable);
@@ -308,7 +356,7 @@ uvmfree(pagetable_t pagetable, uint64 sz)
 int
 uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
 {
-  pte_t *pte;
+  pte_t *pte, *pte_new;
   uint64 pa, i;
   uint flags;
   char *mem;
@@ -316,17 +364,25 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
   for(i = 0; i < sz; i += PGSIZE){
     if((pte = walk(old, i, 0)) == 0)
       panic("uvmcopy: pte should exist");
-    if((*pte & PTE_V) == 0)
-      panic("uvmcopy: page not present");
-    pa = PTE2PA(*pte);
-    flags = PTE_FLAGS(*pte);
-    if((mem = kalloc()) == 0)
-      goto err;
-    memmove(mem, (char*)pa, PGSIZE);
-    if(mappages(new, i, PGSIZE, (uint64)mem, flags) != 0){
-      kfree(mem);
-      goto err;
+
+    if((*pte & PTE_V) == 0){
+      if((pte_new = walk(new, i, 1)) == 0)
+        goto err;
+      *pte = 0;
     }
+    else{
+      pa = PTE2PA(*pte);
+      flags = PTE_FLAGS(*pte);
+      if((mem = kalloc()) == 0)
+        goto err;
+      memmove(mem, (char*)pa, PGSIZE);
+      if(mappages(new, i, PGSIZE, (uint64)mem, flags) != 0){
+        kfree(mem);
+        goto err;
+      }
+
+    }
+
   }
   return 0;
 
@@ -355,9 +411,16 @@ int
 copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
 {
   uint64 n, va0, pa0;
+  struct proc* p = myproc();
+  pte_t *pte = 0;
 
   while(len > 0){
     va0 = PGROUNDDOWN(dstva);
+    if(va0 < p->sz && va0 >= PGROUNDDOWN(p->trapframe->sp) && 
+      (((pte = walk(pagetable, va0, 0)) == 0) || ((*pte & PTE_V) == 0))){
+        lazy_alloc(pagetable, va0);
+    }
+
     pa0 = walkaddr(pagetable, va0);
     if(pa0 == 0)
       return -1;
@@ -380,9 +443,16 @@ int
 copyin(pagetable_t pagetable, char *dst, uint64 srcva, uint64 len)
 {
   uint64 n, va0, pa0;
+  struct proc* p = myproc();
+  pte_t *pte = 0;
 
   while(len > 0){
     va0 = PGROUNDDOWN(srcva);
+    if(va0 < p->sz && va0 >= PGROUNDDOWN(p->trapframe->sp) && 
+      (((pte = walk(pagetable, va0, 0)) == 0) || ((*pte & PTE_V) == 0))){
+        lazy_alloc(pagetable, va0);
+    }
+
     pa0 = walkaddr(pagetable, va0);
     if(pa0 == 0)
       return -1;
