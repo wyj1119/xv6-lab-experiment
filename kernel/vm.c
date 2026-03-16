@@ -5,6 +5,8 @@
 #include "riscv.h"
 #include "defs.h"
 #include "fs.h"
+#include "spinlock.h"
+#include "proc.h"
 
 /*
  * the kernel's page table.
@@ -15,6 +17,9 @@ extern char etext[];  // kernel.ld sets this to end of kernel code.
 
 extern char trampoline[]; // trampoline.S
 
+extern char pa_refcnt[(PHYSTOP - KERNBASE)/PGSIZE];
+
+extern struct spinlock ref_lock;
 /*
  * create a direct-map page table for the kernel.
  */
@@ -335,6 +340,80 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
   return -1;
 }
 
+
+// Only copy the page table
+// returns 0 on success, -1 on failure.
+// frees any allocated pages on failure.
+int
+uvmcopy_pgtb(pagetable_t old, pagetable_t new, uint64 sz)
+{
+  pte_t *pte;
+  uint64 pa, i;
+  uint flags;
+
+
+  for(i = 0; i < sz; i += PGSIZE){
+    if((pte = walk(old, i, 0)) == 0)
+      panic("uvmcopy: pte should exist");
+    if((*pte & PTE_V) == 0)
+      panic("uvmcopy: page not present");
+    
+    pa = PTE2PA(*pte);
+    // remove write permission 
+    // add COW flag
+    if(*pte & PTE_W)
+      *pte = (*pte & ~PTE_W) | PTE_COW;
+
+    flags = PTE_FLAGS(*pte);
+    if(mappages(new, i, PGSIZE, (uint64)pa, flags) != 0){
+      goto err;
+    }
+    pa_refcnt[((uint64)pa - KERNBASE)/ PGSIZE]++;
+  }
+  return 0;
+
+ err:
+  uvmunmap(new, 0, i / PGSIZE, 1);
+  return -1;
+}
+
+// copy one page ,COW 
+int
+uvmcopy_cow(uint64 va)
+{
+  pte_t *pte;
+  uint64 pa;
+  uint flags;
+  uint64 new;
+  struct proc *p = myproc();
+
+  if((pte = walk(p->pagetable, va, 0)) == 0)
+    panic("uvmcopy_cow: walk");
+  
+  pa = PTE2PA(*pte);
+
+  acquire(&ref_lock);
+  if(pa_refcnt[(pa - KERNBASE)/PGSIZE] <= 1)
+    new = pa;
+  else{
+    if((new = (uint64)kalloc()) == 0){
+      release(&ref_lock);
+      return -1;
+    }
+    memmove((void *)new, (void *)pa, PGSIZE);
+    pa_refcnt[(pa-KERNBASE) / PGSIZE]--;
+  }
+  release(&ref_lock);
+  
+  flags = (PTE_FLAGS(*pte) | PTE_W) & ~PTE_COW;
+  uvmunmap(p->pagetable, PGROUNDDOWN(va), 1, 0);
+  if(mappages(p->pagetable, PGROUNDDOWN(va), PGSIZE, new, flags) == -1)
+    panic("uvmcopy_cow: mappages");
+  
+  return 0;
+}
+
+
 // mark a PTE invalid for user access.
 // used by exec for the user stack guard page.
 void
@@ -357,6 +436,11 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
   uint64 n, va0, pa0;
 
   while(len > 0){
+
+    if(uvmcheckcowpage(dstva)){
+      uvmcopy_cow(dstva);
+    }
+
     va0 = PGROUNDDOWN(dstva);
     pa0 = walkaddr(pagetable, va0);
     if(pa0 == 0)
