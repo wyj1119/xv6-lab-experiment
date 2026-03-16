@@ -80,10 +80,14 @@ usertrap(void)
     // ok
   }
   else if((r_scause() == 13 || r_scause() == 15)){
-    if(r_scause() >= p->sz)
+    uint64 va = r_stval();
+ 
+    // virtual addr overflow
+    if(va >= p->sz){
       p->killed = 1;
-    else if(uvmcheckcowpage(r_scause())){
-      if(uvmcopy_cow(r_stval()) != 0)
+    }
+    else if(uvmcheckcowpage(va)){
+      if(uvmcopy_cow(va) != 0)
         p->killed = 1;
     }
   }
