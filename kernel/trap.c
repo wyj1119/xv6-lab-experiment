@@ -34,7 +34,8 @@ int uvmcheckcowpage(uint64 va){
   pte_t *pte;
   struct proc *p = myproc();
 
-  return (((pte = walk(p->pagetable, va, 0)) != 0) 
+  return ((va < p->sz)
+       && ((pte = walk(p->pagetable, va, 0)) != 0) 
        && (*pte & PTE_V) 
        && (*pte & PTE_COW));
 }
@@ -83,12 +84,12 @@ usertrap(void)
     uint64 va = r_stval();
  
     // virtual addr overflow
-    if(va >= p->sz){
-      p->killed = 1;
-    }
-    else if(uvmcheckcowpage(va)){
+    if(uvmcheckcowpage(va)){
       if(uvmcopy_cow(va) != 0)
         p->killed = 1;
+    }
+    else{
+      p->killed = 1;
     }
   }
   else {
